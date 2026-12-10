@@ -332,7 +332,11 @@ func TestCodexAccountsCheck(t *testing.T) {
 		"other method":           {"POST", placeholder},
 	} {
 		t.Run(name+" forwarded", func(t *testing.T) {
-			if _, handled := respond(t, c.method, c.auth, realAccount); handled {
+			resp, handled := respond(t, c.method, c.auth, realAccount)
+			if resp != nil {
+				defer func() { _ = resp.Body.Close() }()
+			}
+			if handled {
 				t.Fatal("handled, want forwarded upstream")
 			}
 		})
