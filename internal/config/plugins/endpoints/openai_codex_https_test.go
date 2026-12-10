@@ -280,6 +280,71 @@ func TestCodexRespondHTTP(t *testing.T) {
 	}
 }
 
+// TestCodexAccountsCheck covers the workspace-routing discovery stub.
+// The answer must be exactly what the codex app-server accepts — one
+// entry for the synthetic account, both routing fields unrestricted —
+// and only the synthetic account may be answered here: any other
+// caller is a real login whose discovery belongs upstream.
+func TestCodexAccountsCheck(t *testing.T) {
+	const checkURL = "https://chatgpt.com/backend-api/wham/accounts/check"
+	rt := OpenAICodexHTTPSEndpointRuntime{}
+	respond := func(t *testing.T, method, account string) (*http.Response, bool) {
+		t.Helper()
+		u, err := url.Parse(checkURL)
+		if err != nil {
+			t.Fatalf("url: %v", err)
+		}
+		req := &http.Request{Method: method, URL: u, Host: u.Host, Header: http.Header{}}
+		if account != "" {
+			req.Header.Set("chatgpt-account-id", account)
+		}
+		resp, handled, err := rt.RespondHTTP(context.Background(), req)
+		if err != nil {
+			t.Fatalf("respond: %v", err)
+		}
+		return resp, handled
+	}
+
+	for name, c := range map[string]struct{ method, account string }{
+		"real account":   {"GET", "b543abb2-8df4-425e-a705-4c5fe155c329"},
+		"no account":     {"GET", ""},
+		"other method":   {"POST", codexSyntheticAccountID},
+		"case-sensitive": {"GET", "ClawPatrol"},
+	} {
+		t.Run(name+" forwarded", func(t *testing.T) {
+			if _, handled := respond(t, c.method, c.account); handled {
+				t.Fatal("handled, want forwarded upstream")
+			}
+		})
+	}
+
+	resp, handled := respond(t, "GET", codexSyntheticAccountID)
+	if !handled {
+		t.Fatal("synthetic account not handled")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d want 200", resp.StatusCode)
+	}
+	var got struct {
+		Accounts []struct {
+			ID      string `json:"id"`
+			Origin  string `json:"workspace_backend_origin"`
+			Routing string `json:"account_routing_override"`
+		} `json:"accounts"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got.Accounts) != 1 {
+		t.Fatalf("accounts=%d want 1", len(got.Accounts))
+	}
+	a := got.Accounts[0]
+	if a.ID != codexSyntheticAccountID || a.Origin != "NO_CONSTRAINT" || a.Routing != "NO_CONSTRAINT" {
+		t.Fatalf("unexpected entry %+v", a)
+	}
+}
+
 // TestCodexSynthRoundTripOverHTTP wires the synthetic responder
 // through net/http/httptest so we can issue a real HTTP GET and
 // confirm the bytes the agent sees are what we serve. Closest thing
