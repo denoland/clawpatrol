@@ -280,6 +280,106 @@ func TestCodexRespondHTTP(t *testing.T) {
 	}
 }
 
+// codexTestJWT builds an unsigned JWT with the given issuer, shaped
+// like the bearer tokens codex presents.
+func codexTestJWT(t *testing.T, issuer string) string {
+	t.Helper()
+	enc := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	return enc(map[string]string{"alg": "none", "typ": "JWT"}) + "." +
+		enc(map[string]string{"iss": issuer}) + ".sig"
+}
+
+// TestCodexAccountsCheck covers the workspace-routing discovery stub.
+// A placeholder identity must get back exactly what the codex
+// app-server accepts — one entry carrying the account id it sent, both
+// routing fields unrestricted. A real OpenAI login must be forwarded:
+// its discovery belongs upstream.
+func TestCodexAccountsCheck(t *testing.T) {
+	const checkURL = "https://chatgpt.com/backend-api/wham/accounts/check"
+	const realAccount = "b543abb2-8df4-425e-a705-4c5fe155c329"
+	rt := OpenAICodexHTTPSEndpointRuntime{}
+	respond := func(t *testing.T, method, auth, account string) (*http.Response, bool) {
+		t.Helper()
+		u, err := url.Parse(checkURL)
+		if err != nil {
+			t.Fatalf("url: %v", err)
+		}
+		req := &http.Request{Method: method, URL: u, Host: u.Host, Header: http.Header{}}
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		if account != "" {
+			req.Header.Set("chatgpt-account-id", account)
+		}
+		resp, handled, err := rt.RespondHTTP(context.Background(), req)
+		if err != nil {
+			t.Fatalf("respond: %v", err)
+		}
+		return resp, handled
+	}
+	openAI := "Bearer " + codexTestJWT(t, "https://auth.openai.com")
+	placeholder := "Bearer " + codexTestJWT(t, "unclaw")
+
+	for name, c := range map[string]struct{ method, auth string }{
+		"real login":             {"GET", openAI},
+		"real login, lower case": {"GET", "bearer " + codexTestJWT(t, "https://auth.openai.com/")},
+		"other method":           {"POST", placeholder},
+	} {
+		t.Run(name+" forwarded", func(t *testing.T) {
+			resp, handled := respond(t, c.method, c.auth, realAccount)
+			if resp != nil {
+				defer func() { _ = resp.Body.Close() }()
+			}
+			if handled {
+				t.Fatal("handled, want forwarded upstream")
+			}
+		})
+	}
+
+	for name, c := range map[string]struct{ auth, account, want string }{
+		"hand-built placeholder":  {placeholder, realAccount, realAccount},
+		"synthetic identity":      {"AgentAssertion abc.def.ghi", codexSyntheticAccountID, codexSyntheticAccountID},
+		"opaque bearer":           {"Bearer not-a-jwt", realAccount, realAccount},
+		"lookalike issuer":        {"Bearer " + codexTestJWT(t, "https://auth.openai.com.evil.test"), realAccount, realAccount},
+		"no authorization":        {"", realAccount, realAccount},
+		"no account id, fallback": {placeholder, "", codexSyntheticAccountID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, handled := respond(t, "GET", c.auth, c.account)
+			if !handled {
+				t.Fatal("not handled")
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status=%d want 200", resp.StatusCode)
+			}
+			var got struct {
+				Accounts []struct {
+					ID      string `json:"id"`
+					Origin  string `json:"workspace_backend_origin"`
+					Routing string `json:"account_routing_override"`
+				} `json:"accounts"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if len(got.Accounts) != 1 {
+				t.Fatalf("accounts=%d want 1", len(got.Accounts))
+			}
+			a := got.Accounts[0]
+			if a.ID != c.want || a.Origin != "NO_CONSTRAINT" || a.Routing != "NO_CONSTRAINT" {
+				t.Fatalf("unexpected entry %+v", a)
+			}
+		})
+	}
+}
+
 // TestCodexSynthRoundTripOverHTTP wires the synthetic responder
 // through net/http/httptest so we can issue a real HTTP GET and
 // confirm the bytes the agent sees are what we serve. Closest thing

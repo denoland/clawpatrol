@@ -5,7 +5,8 @@ package endpoints
 // Identity JWT down via env (CODEX_ACCESS_TOKEN / CODEX_AGENT_IDENTITY)
 // so codex enters AgentIdentity mode on its own. At MITM time we serve
 // the matching JWKS at `/backend-api/wham/agent-identities/jwks`
-// (chatgpt.com) and stub the agent-task registration POST. The
+// (chatgpt.com), answer the app-server's workspace routing discovery
+// for placeholder identities, and stub the agent-task registration POST. The
 // registration host depends on codex version: <= 0.141 sent it to
 // chatgpt.com/backend-api/wham (redirected via env), while 0.142+
 // hardcodes auth.openai.com/api/accounts — so this endpoint claims
@@ -73,6 +74,54 @@ const codexAuthAPIHost = "auth.openai.com"
 // Identity (e.g. the JWT-mint-failure fallback to ~/.codex/auth.json)
 // registers a different runtime id and is forwarded upstream untouched.
 const codexSyntheticRuntimeID = "clawpatrol-codex"
+
+// codexSyntheticAccountID is the account_id baked into the JWT we mint.
+// It is the fallback id for the workspace-routing answer when a request
+// names no account (see RespondHTTP).
+const codexSyntheticAccountID = "clawpatrol"
+
+// codexAccountsCheckPath is where the codex app-server (>= 0.156) runs
+// workspace routing discovery before its first model request. It looks
+// its own account id up in the returned list and fails the turn with
+// "selected workspace missing from routing discovery" when absent.
+//
+// An agent behind this endpoint holds a placeholder identity — our
+// synthetic Agent Identity, or a hand-built token carrying whatever
+// account id its operator chose — and the bound credential swaps in
+// the real subscription on the way out. Upstream then lists the real
+// subscription's workspaces, which never include the placeholder's id,
+// so the lookup has to be answered here.
+const codexAccountsCheckPath = "/backend-api/wham/accounts/check"
+
+// codexOpenAIIssuer is the `iss` claim of every access token OpenAI's
+// own login mints.
+const codexOpenAIIssuer = "https://auth.openai.com"
+
+// presentsOpenAIToken reports whether the agent sent a bearer token
+// that OpenAI issued, i.e. a real `codex login`. The signature is not
+// checked: this only separates real logins, whose discovery belongs
+// upstream, from placeholders that could never authenticate there.
+func presentsOpenAIToken(req *http.Request) bool {
+	scheme, token, ok := strings.Cut(req.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return false
+	}
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return false
+	}
+	var claims struct {
+		Issuer string `json:"iss"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return false
+	}
+	return strings.TrimSuffix(claims.Issuer, "/") == codexOpenAIIssuer
+}
 
 // EndpointHosts is part of the clawpatrol plugin API. It always includes
 // codexAuthAPIHost so the codex >= 0.142 registration host is MITM'd
@@ -173,6 +222,30 @@ func (OpenAICodexHTTPSEndpointRuntime) RespondHTTP(_ context.Context, req *http.
 	case req.Method == http.MethodPost &&
 		strings.HasSuffix(req.URL.Path, "/v1/agent/"+codexSyntheticRuntimeID+"/task/register"):
 		return jsonResp(req, http.StatusOK, []byte(`{"task_id":"clawpatrol-task"}`)), true, nil
+	// Workspace routing discovery for a placeholder identity: echo the
+	// account id the agent believes it has. A real login is forwarded
+	// upstream untouched so it still discovers its own workspaces.
+	// NO_CONSTRAINT for both fields is the unrestricted answer: codex
+	// keeps its configured backend and adds no routing header.
+	case req.Method == http.MethodGet && req.URL.Path == codexAccountsCheckPath &&
+		!presentsOpenAIToken(req):
+		id := req.Header.Get("chatgpt-account-id")
+		if id == "" {
+			id = codexSyntheticAccountID
+		}
+		body, err := json.Marshal(map[string]any{
+			"accounts": []map[string]any{{
+				"id":                       id,
+				"workspace_backend_origin": "NO_CONSTRAINT",
+				"account_routing_override": "NO_CONSTRAINT",
+			}},
+			"account_ordering":   []string{id},
+			"default_account_id": id,
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		return jsonResp(req, http.StatusOK, body), true, nil
 	}
 	return nil, false, nil
 }
@@ -359,7 +432,7 @@ func mintCodexAccessToken() (string, error) {
 		"exp":                        now + int64(10*365*24*60*60),
 		"agent_runtime_id":           codexSyntheticRuntimeID,
 		"agent_private_key":          k.Ed25519PKCS8B64,
-		"account_id":                 "clawpatrol",
+		"account_id":                 codexSyntheticAccountID,
 		"chatgpt_user_id":            "clawpatrol",
 		"email":                      "clawpatrol@local",
 		"plan_type":                  "pro",
