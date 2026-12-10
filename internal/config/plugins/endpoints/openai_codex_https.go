@@ -6,7 +6,7 @@ package endpoints
 // so codex enters AgentIdentity mode on its own. At MITM time we serve
 // the matching JWKS at `/backend-api/wham/agent-identities/jwks`
 // (chatgpt.com), answer the app-server's workspace routing discovery
-// for the synthetic account, and stub the agent-task registration POST. The
+// for placeholder identities, and stub the agent-task registration POST. The
 // registration host depends on codex version: <= 0.141 sent it to
 // chatgpt.com/backend-api/wham (redirected via env), while 0.142+
 // hardcodes auth.openai.com/api/accounts — so this endpoint claims
@@ -76,17 +76,52 @@ const codexAuthAPIHost = "auth.openai.com"
 const codexSyntheticRuntimeID = "clawpatrol-codex"
 
 // codexSyntheticAccountID is the account_id baked into the JWT we mint.
-// codex sends it as `chatgpt-account-id` on its own backend calls, and
-// the workspace-routing stub keys on it (see RespondHTTP).
+// It is the fallback id for the workspace-routing answer when a request
+// names no account (see RespondHTTP).
 const codexSyntheticAccountID = "clawpatrol"
 
 // codexAccountsCheckPath is where the codex app-server (>= 0.156) runs
 // workspace routing discovery before its first model request. It looks
 // its own account id up in the returned list and fails the turn with
 // "selected workspace missing from routing discovery" when absent.
-// Upstream lists the real subscription's workspaces, never our
-// synthetic id, so the lookup has to be answered here.
+//
+// An agent behind this endpoint holds a placeholder identity — our
+// synthetic Agent Identity, or a hand-built token carrying whatever
+// account id its operator chose — and the bound credential swaps in
+// the real subscription on the way out. Upstream then lists the real
+// subscription's workspaces, which never include the placeholder's id,
+// so the lookup has to be answered here.
 const codexAccountsCheckPath = "/backend-api/wham/accounts/check"
+
+// codexOpenAIIssuer is the `iss` claim of every access token OpenAI's
+// own login mints.
+const codexOpenAIIssuer = "https://auth.openai.com"
+
+// presentsOpenAIToken reports whether the agent sent a bearer token
+// that OpenAI issued, i.e. a real `codex login`. The signature is not
+// checked: this only separates real logins, whose discovery belongs
+// upstream, from placeholders that could never authenticate there.
+func presentsOpenAIToken(req *http.Request) bool {
+	scheme, token, ok := strings.Cut(req.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return false
+	}
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return false
+	}
+	var claims struct {
+		Issuer string `json:"iss"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return false
+	}
+	return strings.TrimSuffix(claims.Issuer, "/") == codexOpenAIIssuer
+}
 
 // EndpointHosts is part of the clawpatrol plugin API. It always includes
 // codexAuthAPIHost so the codex >= 0.142 registration host is MITM'd
@@ -187,20 +222,25 @@ func (OpenAICodexHTTPSEndpointRuntime) RespondHTTP(_ context.Context, req *http.
 	case req.Method == http.MethodPost &&
 		strings.HasSuffix(req.URL.Path, "/v1/agent/"+codexSyntheticRuntimeID+"/task/register"):
 		return jsonResp(req, http.StatusOK, []byte(`{"task_id":"clawpatrol-task"}`)), true, nil
-	// Workspace routing discovery for OUR synthetic identity only. A
-	// real login (different account id) is forwarded upstream untouched.
+	// Workspace routing discovery for a placeholder identity: echo the
+	// account id the agent believes it has. A real login is forwarded
+	// upstream untouched so it still discovers its own workspaces.
 	// NO_CONSTRAINT for both fields is the unrestricted answer: codex
 	// keeps its configured backend and adds no routing header.
 	case req.Method == http.MethodGet && req.URL.Path == codexAccountsCheckPath &&
-		req.Header.Get("chatgpt-account-id") == codexSyntheticAccountID:
+		!presentsOpenAIToken(req):
+		id := req.Header.Get("chatgpt-account-id")
+		if id == "" {
+			id = codexSyntheticAccountID
+		}
 		body, err := json.Marshal(map[string]any{
 			"accounts": []map[string]any{{
-				"id":                       codexSyntheticAccountID,
+				"id":                       id,
 				"workspace_backend_origin": "NO_CONSTRAINT",
 				"account_routing_override": "NO_CONSTRAINT",
 			}},
-			"account_ordering":   []string{codexSyntheticAccountID},
-			"default_account_id": codexSyntheticAccountID,
+			"account_ordering":   []string{id},
+			"default_account_id": id,
 		})
 		if err != nil {
 			return nil, false, err
