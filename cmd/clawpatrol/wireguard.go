@@ -931,37 +931,30 @@ func (s *WGServer) loadPeers() map[string]string {
 // RevokePeerByIP removes every peer assigned to ip from the wg-go
 // device + the wg_peers table. Called when an operator deletes a
 // device from the dashboard so the tunnel + the trie entry don't
-// linger after the (owner, hostname) row is gone.
-func (s *WGServer) RevokePeerByIP(ip string) {
+// linger after the (owner, hostname) row is gone. On a database error
+// the device keeps the peers, so a retry sees the same state.
+func (s *WGServer) RevokePeerByIP(ip string) error {
 	allocateWGPeerMu.Lock()
 	defer allocateWGPeerMu.Unlock()
-	s.revokePeerByIPLocked(ip)
+	return s.revokePeerByIPLocked(ip)
 }
 
 // revokePeerByIPLocked removes an allocation while holding allocateWGPeerMu.
-func (s *WGServer) revokePeerByIPLocked(ip string) {
+func (s *WGServer) revokePeerByIPLocked(ip string) error {
 	if s == nil || s.db == nil {
-		return
+		return nil
 	}
-	rows, err := s.db.Query("SELECT pubkey FROM wg_peers WHERE ip = ?", ip)
+	keys, err := peerKeysForIPExcept(s.db, ip, "")
 	if err != nil {
-		return
+		return fmt.Errorf("query peers for %s: %w", ip, err)
 	}
-	defer func() { _ = rows.Close() }()
-	var keys []string
-	for rows.Next() {
-		var k string
-		if rows.Scan(&k) == nil {
-			keys = append(keys, k)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		keys = nil
+	if _, err := s.db.Exec("DELETE FROM wg_peers WHERE ip = ?", ip); err != nil {
+		return fmt.Errorf("delete peers for %s: %w", ip, err)
 	}
 	for _, k := range keys {
 		_ = s.dev.IpcSet(fmt.Sprintf("public_key=%s\nremove=true\n", k))
 	}
-	_, _ = s.db.Exec("DELETE FROM wg_peers WHERE ip = ?", ip)
+	return nil
 }
 
 // loadOrGenWGServerKey returns the gateway's WG server private key in

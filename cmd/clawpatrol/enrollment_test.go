@@ -1107,3 +1107,80 @@ func TestRegisterEnrolledPeerKeepaliveConfig(t *testing.T) {
 			other.KeepaliveIntervalSeconds, other.KeepaliveReapCount, wantKA, config.EnrollmentDefaultReapCount)
 	}
 }
+
+// blockWGPeerWrites makes every op on wg_peers fail in the database.
+func blockWGPeerWrites(t *testing.T, g *Gateway, op string) {
+	t.Helper()
+	if _, err := g.db.Exec(`CREATE TRIGGER block_wg_peers_` + op + ` BEFORE ` + op + ` ON wg_peers
+		BEGIN SELECT RAISE(ABORT, 'blocked ` + op + `'); END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+}
+
+func unblockWGPeerWrites(t *testing.T, g *Gateway, op string) {
+	t.Helper()
+	if _, err := g.db.Exec(`DROP TRIGGER block_wg_peers_` + op); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+}
+
+// A failed wg_peers delete fails the enrollment DELETE and keeps the registry
+// entry, so the reaper can retry the cleanup.
+func TestApiEnrollmentDeleteReportsRevokeFailure(t *testing.T) {
+	g := newEnrollmentTestGateway(t)
+	g.cfg.Store(enabledEnrollmentCfg())
+	startEnrollmentTestWGServer(t, g)
+	w := &webMux{g: g}
+	resp, err := registerFor(t, g, "kubernetes:agents:uid-1", "kubernetes:agents:agent-1", keyA)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	blockWGPeerWrites(t, g, "DELETE")
+
+	req := httptest.NewRequest(http.MethodDelete, enrollmentRegisterPath, nil)
+	req.Header.Set("Authorization", "Bearer "+resp.APIToken)
+	rec := httptest.NewRecorder()
+	w.apiEnrollmentRegister(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("delete with failed revoke -> %d, want 500", rec.Code)
+	}
+	if _, err := g.enrolledPeerByIP(resp.PeerIP); err != nil {
+		t.Fatalf("enrollment row should remain after failed revoke: %v", err)
+	}
+	if !g.onboard.HasDevice(resp.PeerIP) {
+		t.Fatal("device row should remain after failed revoke")
+	}
+}
+
+// The reaper retries a cleanup that failed to delete the wg_peers row.
+func TestReapStaleEnrolledPeersRetriesFailedRevoke(t *testing.T) {
+	g := newEnrollmentTestGateway(t)
+	g.cfg.Store(enabledEnrollmentCfg())
+	g.policy.Store(enabledEnrollmentPolicy(t))
+	startEnrollmentTestWGServer(t, g)
+	resp, err := registerFor(t, g, "kubernetes:agents:uid-1", "kubernetes:agents:agent-1", keyA)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	backdateEnrolledPeer(g, keyA)
+	blockWGPeerWrites(t, g, "DELETE")
+
+	g.reapStaleEnrolledPeers(context.Background())
+
+	if _, err := g.enrolledPeerByIP(resp.PeerIP); err != nil {
+		t.Fatalf("enrollment row should remain after failed revoke: %v", err)
+	}
+	if !g.onboard.HasDevice(resp.PeerIP) {
+		t.Fatal("device row should remain after failed revoke")
+	}
+
+	unblockWGPeerWrites(t, g, "DELETE")
+	g.reapStaleEnrolledPeers(context.Background())
+
+	if _, err := g.enrolledPeerByIP(resp.PeerIP); err == nil {
+		t.Fatal("stale enrolled peer should be reaped on the next tick")
+	}
+	if g.onboard.HasDevice(resp.PeerIP) {
+		t.Fatal("device row should be forgotten after the retry")
+	}
+}

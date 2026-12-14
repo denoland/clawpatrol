@@ -518,7 +518,9 @@ func (g *Gateway) registerEnrolledPeer(ctx context.Context, cfg *config.Gateway,
 	committed := false
 	defer func() {
 		if !committed {
-			globalWG.RevokePeerByIP(peerIP)
+			if err := globalWG.RevokePeerByIP(peerIP); err != nil {
+				log.Printf("enrollment: rollback wireguard peer %s: %v", peerIP, err)
+			}
 			if err := deletePeerAPITokensForIP(g.db, peerIP); err != nil {
 				log.Printf("enrollment: rollback peer api tokens for %s: %v", peerIP, err)
 			}
@@ -691,7 +693,11 @@ func (g *Gateway) cleanupEnrolledPeerLocked(_ context.Context, peerIP string) er
 		return err
 	}
 	if globalWG != nil {
-		globalWG.RevokePeerByIP(peerIP) // removes the wg_peers row too
+		// Also removes the wg_peers row. On failure keep the registry
+		// entries, so the reaper retries the cleanup.
+		if err := globalWG.RevokePeerByIP(peerIP); err != nil {
+			return err
+		}
 	}
 	if g.onboard != nil {
 		g.onboard.ForgetIP(peerIP)

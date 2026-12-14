@@ -1123,7 +1123,10 @@ func (w *webMux) apiAgentDelete(rw http.ResponseWriter, r *http.Request) {
 		_, _ = w.g.db.Exec("DELETE FROM peer_api_tokens WHERE peer_ip = ?", ip)
 	}
 	if globalWG != nil {
-		globalWG.RevokePeerByIP(ip)
+		if err := globalWG.RevokePeerByIP(ip); err != nil {
+			http.Error(rw, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 	writeJSON(rw, map[string]bool{"ok": true})
 }
