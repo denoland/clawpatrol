@@ -55,10 +55,10 @@ type enrollmentRegisterRequest struct {
 	Authorizer         string          `json:"authorizer"`
 	WireGuardPublicKey string          `json:"wireguard_public_key,omitempty"`
 	Claims             json.RawMessage `json:"claims,omitempty"`
-	// Keepalive is set by resident tunnel hosts (clawpatrol bridge) that run
-	// a liveness watchdog. It asks the gateway to return the authorizer's
-	// resolved keepalive interval and reap count so the client can configure
-	// its tunnel and recovery thresholds.
+	// Keepalive is set by the clawpatrol bridge. The gateway accepts it for
+	// compatibility and returns the keepalive interval and reap count to
+	// every client, because the reaper applies the liveness window to every
+	// enrolled peer.
 	Keepalive bool `json:"keepalive,omitempty"`
 }
 
@@ -512,11 +512,7 @@ func (g *Gateway) registerEnrolledPeer(ctx context.Context, cfg *config.Gateway,
 	// received ones — so with both sides sending, one direction's traffic
 	// perpetually postpones the other's keepalive, and a healthy idle peer can
 	// show flat rx in one direction and be falsely reaped.
-	var keepalive time.Duration
-	var reapCount int
-	if req.Keepalive {
-		keepalive, reapCount = enrollmentKeepaliveConfig(g.Policy(), authorizer.Name())
-	}
+	keepalive, reapCount := enrollmentKeepaliveConfig(g.Policy(), authorizer.Name())
 	// Roll back the transport peer + token on any failure before the
 	// enrollment row is committed.
 	committed := false

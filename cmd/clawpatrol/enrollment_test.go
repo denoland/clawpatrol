@@ -1060,10 +1060,11 @@ func TestApiEnrollmentDeleteWithEnrollment(t *testing.T) {
 	}
 }
 
-// TestRegisterEnrolledPeerKeepaliveGating verifies that client keepalive and
-// watchdog settings are only returned when the client requests them —
-// i.e. the clawpatrol bridge (Keepalive: true), not other enrollment clients.
-func TestRegisterEnrolledPeerKeepaliveGating(t *testing.T) {
+// TestRegisterEnrolledPeerKeepaliveConfig verifies that every enrolled peer
+// gets the keepalive interval and reap count. The reaper applies the liveness
+// window to all enrolled peers, so a client that does not send
+// keepalive:true must still learn the cadence that keeps it alive.
+func TestRegisterEnrolledPeerKeepaliveConfig(t *testing.T) {
 	g := newEnrollmentTestGateway(t)
 	startEnrollmentTestWGServer(t, g)
 	auth := fakeEnrollmentAuthorizer{typ: enrollmentAuthorizerKubernetesTokenRev, name: "agents"}
@@ -1092,7 +1093,8 @@ func TestRegisterEnrolledPeerKeepaliveGating(t *testing.T) {
 			bridge.KeepaliveIntervalSeconds, bridge.KeepaliveReapCount, wantKA, config.EnrollmentDefaultReapCount)
 	}
 
-	// Non-bridge: no request flag → no gateway keepalive, no passdown.
+	// No request flag: the gateway still reaps this peer, so it gets the
+	// same passdown.
 	other, err := g.registerEnrolledPeer(context.Background(), enabledEnrollmentCfg(), auth,
 		id("uid-other", "other"), enrollmentRegisterRequest{
 			Transport: enrollmentTransportWireGuard, WireGuardPublicKey: keyB,
@@ -1100,8 +1102,8 @@ func TestRegisterEnrolledPeerKeepaliveGating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("non-bridge register: %v", err)
 	}
-	if other.KeepaliveIntervalSeconds != 0 || other.KeepaliveReapCount != 0 {
-		t.Fatalf("non-bridge keepalive passdown = %ds/%d, want 0/0",
-			other.KeepaliveIntervalSeconds, other.KeepaliveReapCount)
+	if other.KeepaliveIntervalSeconds != wantKA || other.KeepaliveReapCount != config.EnrollmentDefaultReapCount {
+		t.Fatalf("non-bridge keepalive passdown = %ds/%d, want %ds/%d",
+			other.KeepaliveIntervalSeconds, other.KeepaliveReapCount, wantKA, config.EnrollmentDefaultReapCount)
 	}
 }
