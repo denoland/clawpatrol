@@ -890,16 +890,17 @@ type wgDevPeerStat struct {
 }
 
 // PeerStats returns per-peer receive + handshake stats keyed by hex public
-// key, parsed from the device's UAPI dump. nil when the device is down.
-func (s *WGServer) PeerStats() map[string]wgDevPeerStat {
+// key, parsed from the device's UAPI dump. It returns an error when the
+// device is down or the dump fails.
+func (s *WGServer) PeerStats() (map[string]wgDevPeerStat, error) {
 	if s == nil || s.dev == nil {
-		return nil
+		return nil, errors.New("wireguard device is not running")
 	}
 	uapi, err := s.dev.IpcGet()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("wireguard device stats: %w", err)
 	}
-	return parseAllPeerStats(uapi)
+	return parseAllPeerStats(uapi), nil
 }
 
 func (s *WGServer) loadPeers() map[string]string {

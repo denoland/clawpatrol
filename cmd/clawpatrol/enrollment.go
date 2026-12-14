@@ -281,7 +281,7 @@ func (g *Gateway) listEnrolledPeerViews() ([]enrolledPeerView, error) {
 	}
 	var stats map[string]wgDevPeerStat
 	if globalWG != nil {
-		stats = globalWG.PeerStats()
+		stats, _ = globalWG.PeerStats()
 	}
 	policy := g.Policy()
 
@@ -787,7 +787,12 @@ func (g *Gateway) reapStaleEnrolledPeers(_ context.Context) {
 	if g.peerStats != nil {
 		statsFn = g.peerStats
 	}
-	stats := statsFn()
+	stats, err := statsFn()
+	if err != nil {
+		// Without stats every peer looks idle. Skip the tick.
+		log.Printf("enrollment: reaper skipped tick: %v", err)
+		return
+	}
 
 	g.enrollmentMu.Lock()
 	defer g.enrollmentMu.Unlock()

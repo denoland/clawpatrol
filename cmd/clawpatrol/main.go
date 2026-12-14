@@ -427,7 +427,7 @@ type Gateway struct {
 	// enrollment liveness reaper. Guarded by enrollmentMu.
 	enrollLive map[string]enrollmentLiveness
 	// peerStats overrides globalWG.PeerStats for the reaper. Tests only.
-	peerStats func() map[string]wgDevPeerStat
+	peerStats func() (map[string]wgDevPeerStat, error)
 	// k8sVerifier lets tests inject a fake Kubernetes verifier. In
 	// production it stays nil and k8sRegistrationVerifier builds k8sClient
 	// once, guarded by k8sClientMu.

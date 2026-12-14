@@ -632,8 +632,8 @@ func TestReapStaleEnrolledPeersHoldsPeerWithRxProgress(t *testing.T) {
 	g.enrollmentMu.Lock()
 	g.enrollLive[keyA] = enrollmentLiveness{lastRx: 100, lastProgress: time.Now().Add(-time.Hour)}
 	g.enrollmentMu.Unlock()
-	g.peerStats = func() map[string]wgDevPeerStat {
-		return map[string]wgDevPeerStat{keyA: {rxBytes: 200}}
+	g.peerStats = func() (map[string]wgDevPeerStat, error) {
+		return map[string]wgDevPeerStat{keyA: {rxBytes: 200}}, nil
 	}
 
 	g.reapStaleEnrolledPeers(context.Background())
@@ -1202,4 +1202,24 @@ func TestRegisterEnrolledPeerConflictKeepsReplacedInstance(t *testing.T) {
 		t.Fatalf("register err = %v, want conflict", err)
 	}
 	assertEnrolledPeerLive(t, g, old)
+}
+
+// A tick whose device stats fail ages no peer.
+func TestReapStaleEnrolledPeersSkipsTickWithoutStats(t *testing.T) {
+	g := newEnrollmentTestGateway(t)
+	g.cfg.Store(enabledEnrollmentCfg())
+	g.policy.Store(enabledEnrollmentPolicy(t))
+	startEnrollmentTestWGServer(t, g)
+	resp, err := registerFor(t, g, "kubernetes:agents:uid-1", "kubernetes:agents:agent-1", keyA)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	backdateEnrolledPeer(g, keyA)
+	g.peerStats = func() (map[string]wgDevPeerStat, error) {
+		return nil, errors.New("ipc get failed")
+	}
+
+	g.reapStaleEnrolledPeers(context.Background())
+
+	assertEnrolledPeerLive(t, g, resp)
 }
