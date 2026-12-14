@@ -203,6 +203,12 @@ default route would drop the replies from DNS and the gateway API to the
 bridge, and it could not re-enroll. Unmarked packets that use the loopback
 route are dropped, so the gap still fails closed.
 
+The bridge then routes the default through the TUN device and deletes the
+other main-table default routes, whatever their metric, so none of them comes
+back when the TUN device goes away. If the IPv6 default cannot use the TUN
+device, the IPv6 defaults are still deleted and IPv6 is unreachable. That is a
+bring-up error when IPv6 is the only underlay.
+
 The bridge changes only the default route. The CNI's link and subnet routes,
 and routes that processes in the Pod add later, stay in the main table, and
 unmarked traffic uses them outside the tunnel. The cluster controls that

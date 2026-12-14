@@ -239,7 +239,7 @@ func bridgeBringUp(ctx context.Context, opt bridgeOptions, st *bridgeState) (_ *
 	if err := dev.Up(); err != nil {
 		return nil, fmt.Errorf("wg up: %w", err)
 	}
-	if err := replaceDefaultRoutes(ifaceName, have6); err != nil {
+	if err := replaceDefaultRoutes(ifaceName, have4, have6); err != nil {
 		return nil, err
 	}
 	prober, err := openICMPProber(gwTunIP)
@@ -432,14 +432,48 @@ func discoverUnderlayRoute(family string, table int, iface string) (linuxDefault
 	return linuxDefaultRoute{}, "", false
 }
 
-func replaceDefaultRoutes(iface string, replace6 bool) error {
+// replaceDefaultRoutes routes the default of each family with an underlay
+// through iface, and deletes the other main-table default routes. A default
+// route with another metric would otherwise come back when iface goes away.
+// The underlay routes stay in the bridge's table. When IPv6 cannot use iface,
+// the IPv6 defaults are still deleted, so IPv6 fails closed. That is an error
+// when IPv6 is the only underlay.
+func replaceDefaultRoutes(iface string, have4, have6 bool) error {
 	if err := runIP("ip", "route", "replace", "default", "dev", iface); err != nil {
 		return err
 	}
-	if replace6 {
-		// Only tunnel v6 when the pod already had a v6 default route — never
-		// create one, which would blackhole v6 that previously had no route.
-		_ = runIP("ip", "-6", "route", "replace", "default", "dev", iface)
+	if err := deleteOtherDefaultRoutes("-4", iface); err != nil {
+		return err
+	}
+	if !have6 {
+		// Never create a v6 default route, which would blackhole v6 that
+		// previously had no route.
+		return nil
+	}
+	err6 := runIP("ip", "-6", "route", "replace", "default", "dev", iface)
+	if err := deleteOtherDefaultRoutes("-6", iface); err != nil {
+		return err
+	}
+	if err6 != nil {
+		if !have4 {
+			return fmt.Errorf("ipv6 default route: %w", err6)
+		}
+		log.Printf("bridge: WARNING: ip -6 route replace default dev %s: %v. IPv6 is unreachable", iface, err6)
+	}
+	return nil
+}
+
+// deleteOtherDefaultRoutes deletes the main-table default routes of family
+// that do not use iface or the loopback fallback route.
+func deleteOtherDefaultRoutes(family, iface string) error {
+	out, err := exec.Command("ip", family, "route", "show", "default").Output()
+	if err != nil {
+		return fmt.Errorf("ip %s route show default: %w", family, err)
+	}
+	for _, args := range otherDefaultRouteDelArgs(family, out, iface, "lo") {
+		if err := runIP(args...); err != nil {
+			return fmt.Errorf("delete underlay default route: %w", err)
+		}
 	}
 	return nil
 }

@@ -80,6 +80,35 @@ func parseDefaultRoute(out []byte) (linuxDefaultRoute, error) {
 	return r, nil
 }
 
+// otherDefaultRouteDelArgs returns the commands that delete each default
+// route in `ip route show default` output whose device is not in keep. A
+// multipath route has no device on its first line and is matched by metric.
+func otherDefaultRouteDelArgs(family string, out []byte, keep ...string) [][]string {
+	var cmds [][]string
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || f[0] != "default" {
+			continue
+		}
+		via, dev, metric := ruleArg(f, "via"), ruleArg(f, "dev"), ruleArg(f, "metric")
+		if slices.Contains(keep, dev) || (dev == "" && metric == "") {
+			continue
+		}
+		args := []string{"ip", family, "route", "del", "default"}
+		if via != "" {
+			args = append(args, "via", via)
+		}
+		if dev != "" {
+			args = append(args, "dev", dev)
+		}
+		if metric != "" {
+			args = append(args, "metric", metric)
+		}
+		cmds = append(cmds, args)
+	}
+	return cmds
+}
+
 // bridgeFallbackMetric is the metric of the loopback default route, so any
 // other default route wins.
 const bridgeFallbackMetric = "4294967295"

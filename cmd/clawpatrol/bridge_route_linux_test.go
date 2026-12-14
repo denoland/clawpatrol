@@ -557,3 +557,105 @@ func TestEnsureCharDeviceCreatesNode(t *testing.T) {
 		t.Fatalf("second ensureCharDevice: %v", err)
 	}
 }
+
+// netnsDefaultRouteFixture adds an underlay "under0" whose IPv4 default route
+// has metric 100, as some CNIs install it, and a tunnel "tun0". With v6 it
+// also adds an IPv6 underlay default route.
+func netnsDefaultRouteFixture(t *testing.T, v6 bool) func(args ...string) string {
+	t.Helper()
+	if os.Getenv("CLAWPATROL_NETNS_TEST") != "1" {
+		t.Skip("set CLAWPATROL_NETNS_TEST=1 to change this network namespace's routes")
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+	restoreDefaultRoute(t)
+	run("ip", "link", "add", "under0", "type", "dummy")
+	run("ip", "link", "set", "under0", "up")
+	run("ip", "addr", "add", "10.99.0.2/24", "dev", "under0")
+	run("ip", "route", "add", "default", "via", "10.99.0.1", "dev", "under0", "metric", "100")
+	if v6 {
+		run("ip", "-6", "addr", "add", "fd99::2/64", "dev", "under0", "nodad")
+		run("ip", "-6", "route", "add", "default", "via", "fd99::1", "dev", "under0", "metric", "1024")
+	}
+	run("ip", "link", "add", "tun0", "type", "dummy")
+	run("ip", "link", "set", "tun0", "up")
+	run("ip", "addr", "add", "10.55.0.2/32", "dev", "tun0")
+	t.Cleanup(func() {
+		_ = exec.Command("ip", "link", "del", "under0").Run()
+		_ = exec.Command("ip", "link", "del", "tun0").Run()
+		for _, fam := range []string{"-4", "-6"} {
+			for _, pref := range bridgeMarkRulePrefs {
+				_ = exec.Command("ip", fam, "rule", "del", "pref", pref).Run()
+			}
+			_ = exec.Command("ip", fam, "route", "flush", "table", "111").Run()
+		}
+		_ = exec.Command("ip", "route", "del", "default", "dev", "lo", "metric", bridgeFallbackMetric).Run()
+	})
+	return run
+}
+
+// A CNI default route with another metric than the tunnel route must not
+// come back when the tunnel device goes away (a reconnect or a restart).
+func TestReplaceDefaultRoutesRemovesCNIDefaultInNetns(t *testing.T) {
+	run := netnsDefaultRouteFixture(t, false)
+	underlay := linuxDefaultRoute{Via: "10.99.0.1", Dev: "under0"}
+	if err := installUnderlayRouting(underlay, true, linuxDefaultRoute{}, false, 111, 111, "111"); err != nil {
+		t.Fatalf("installUnderlayRouting: %v", err)
+	}
+	if err := replaceDefaultRoutes("tun0", true, false); err != nil {
+		t.Fatalf("replaceDefaultRoutes: %v", err)
+	}
+	if got := run("ip", "route", "get", "192.0.2.10"); !strings.Contains(got, "dev tun0") {
+		t.Fatalf("unmarked route = %q, want dev tun0", got)
+	}
+
+	run("ip", "link", "del", "tun0")
+	if got := run("ip", "route", "get", "192.0.2.10"); !strings.Contains(got, "dev lo") {
+		t.Fatalf("unmarked route without the tunnel = %q, want dev lo", got)
+	}
+	if got := run("ip", "route", "get", "192.0.2.10", "mark", "0x6f"); !strings.Contains(got, "via 10.99.0.1 dev under0") {
+		t.Fatalf("marked route = %q, want via 10.99.0.1 dev under0", got)
+	}
+	if route, src, ok := discoverUnderlayRoute("-4", 111, "tun0"); !ok || src != "table" || route != underlay {
+		t.Fatalf("discoverUnderlayRoute = %+v, %q, %t; want the table copy", route, src, ok)
+	}
+}
+
+// When the tunnel cannot carry IPv6, IPv6 must not keep the underlay default
+// route: unmarked IPv6 is unroutable instead of leaving the Pod directly.
+func TestReplaceDefaultRoutesIPv6FailureFailsClosedInNetns(t *testing.T) {
+	run := netnsDefaultRouteFixture(t, true)
+	if err := os.WriteFile("/proc/sys/net/ipv6/conf/tun0/disable_ipv6", []byte("1"), 0o644); err != nil {
+		t.Fatalf("disable IPv6 on tun0: %v", err)
+	}
+	under4 := linuxDefaultRoute{Via: "10.99.0.1", Dev: "under0"}
+	under6 := linuxDefaultRoute{Via: "fd99::1", Dev: "under0"}
+	if err := installUnderlayRouting(under4, true, under6, true, 111, 111, "111"); err != nil {
+		t.Fatalf("installUnderlayRouting: %v", err)
+	}
+
+	if err := replaceDefaultRoutes("tun0", true, true); err != nil {
+		t.Fatalf("replaceDefaultRoutes with an IPv4 underlay: %v", err)
+	}
+	if got := strings.TrimSpace(run("ip", "-6", "route", "show", "default")); got != "" {
+		t.Fatalf("IPv6 default routes = %q, want none", got)
+	}
+	if got := run("ip", "-6", "route", "get", "2001:db8::1", "mark", "0x6f"); !strings.Contains(got, "via fd99::1 dev under0") {
+		t.Fatalf("marked IPv6 route = %q, want via fd99::1 dev under0", got)
+	}
+
+	// IPv6 is the only underlay: the bridge cannot route the Pod's traffic.
+	run("ip", "-6", "route", "add", "default", "via", "fd99::1", "dev", "under0", "metric", "1024")
+	if err := replaceDefaultRoutes("tun0", false, true); err == nil {
+		t.Fatal("replaceDefaultRoutes with only an IPv6 underlay: want an error")
+	}
+	if got := strings.TrimSpace(run("ip", "-6", "route", "show", "default")); got != "" {
+		t.Fatalf("IPv6 default routes after the error = %q, want none", got)
+	}
+}

@@ -95,6 +95,24 @@ func TestRuleShowHasChecksLookupTable(t *testing.T) {
 	}
 }
 
+func TestOtherDefaultRouteDelArgs(t *testing.T) {
+	out := []byte("default dev clawpatrol0 scope link \n" +
+		"default via 10.244.0.1 dev eth0 proto dhcp src 10.244.0.5 metric 100 \n" +
+		"default dev lo proto 111 scope link metric 4294967295 \n" +
+		"default via fe80::1 dev eth1 proto ra metric 1024 expires 1789sec hoplimit 64 pref medium\n" +
+		"default proto static metric 200 \n\tnexthop via 10.0.0.1 dev eth0 weight 1 \n" +
+		"default proto static \n\tnexthop via 10.0.0.1 dev eth0 weight 1 \n")
+	got := otherDefaultRouteDelArgs("-4", out, "clawpatrol0", "lo")
+	want := [][]string{
+		{"ip", "-4", "route", "del", "default", "via", "10.244.0.1", "dev", "eth0", "metric", "100"},
+		{"ip", "-4", "route", "del", "default", "via", "fe80::1", "dev", "eth1", "metric", "1024"},
+		{"ip", "-4", "route", "del", "default", "metric", "200"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("otherDefaultRouteDelArgs =\n%v\nwant\n%v", got, want)
+	}
+}
+
 func TestValidateBridgeFwmark(t *testing.T) {
 	for _, ok := range []int{1, 111, 0x1000, 0xffffffff} {
 		if err := validateBridgeFwmark(ok); err != nil {
