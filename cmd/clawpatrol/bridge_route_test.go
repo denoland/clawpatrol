@@ -62,14 +62,36 @@ func TestRuleShowHas(t *testing.T) {
 		"91:\tfrom all fwmark 0x6f lookup 111\n" +
 		"92:\tfrom all fwmark 0x6f unreachable\n" +
 		"32766:\tfrom all lookup main\n"
-	if !ruleShowHas(out, "90", 111) || !ruleShowHas(out, "91", 111) || !ruleShowHas(out, "92", 111) {
-		t.Fatal("existing rules not found")
+	for _, args := range markRuleArgs("-4", 111, 111) {
+		if !ruleShowHas(out, args) {
+			t.Fatalf("existing rule %v not found", args)
+		}
 	}
-	if ruleShowHas(out, "91", 112) {
+	if ruleShowHas(out, markRuleArgs("-4", 112, 111)[1]) {
 		t.Fatal("rule with another mark matched")
 	}
-	if ruleShowHas(out, "9", 111) {
+	pref9 := slices.Clone(markRuleArgs("-4", 111, 111)[1])
+	pref9[slices.Index(pref9, "pref")+1] = "9"
+	if ruleShowHas(out, pref9) {
 		t.Fatal("pref prefix matched another pref")
+	}
+}
+
+func TestRuleShowHasExactMark(t *testing.T) {
+	out := "91:\tfrom all fwmark 0x6f0 lookup 111\n"
+	if ruleShowHas(out, markRuleArgs("-4", 0x6f, 111)[1]) {
+		t.Fatal("mark 0x6f matched a rule for 0x6f0")
+	}
+}
+
+func TestRuleShowHasChecksLookupTable(t *testing.T) {
+	out := "90:\tfrom all fwmark 0x6f lookup 112\n" +
+		"91:\tfrom all fwmark 0x6f lookup 112\n" +
+		"92:\tfrom all fwmark 0x6f lookup 111\n"
+	for i, args := range markRuleArgs("-4", 0x6f, 111) {
+		if ruleShowHas(out, args) {
+			t.Fatalf("rule %d %v matched a rule with another action", i, args)
+		}
 	}
 }
 

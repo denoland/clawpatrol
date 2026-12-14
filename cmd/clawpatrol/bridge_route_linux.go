@@ -117,11 +117,11 @@ func ensureMarkRules(family string, mark, table int) error {
 	if err != nil {
 		return fmt.Errorf("ip %s rule show: %w", family, err)
 	}
-	for i, pref := range bridgeMarkRulePrefs {
-		if ruleShowHas(string(out), pref, mark) {
+	for _, args := range markRuleArgs(family, mark, table) {
+		if ruleShowHas(string(out), args) {
 			continue
 		}
-		if err := runIP(markRuleArgs(family, mark, table)[i]...); err != nil {
+		if err := runIP(args...); err != nil {
 			return fmt.Errorf("mark rule: %w", err)
 		}
 	}

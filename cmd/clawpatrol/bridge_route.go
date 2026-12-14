@@ -219,17 +219,40 @@ func markRuleArgs(family string, mark, table int) [][]string {
 
 var bridgeMarkRulePrefs = []string{bridgeRuleSuppressPref, bridgeRuleTablePref, bridgeRuleUnreachablePref}
 
-// ruleShowHas reports whether `ip rule show` output has a rule at pref that
-// matches mark.
-func ruleShowHas(out, pref string, mark int) bool {
-	want := fmt.Sprintf("fwmark %#x", mark)
+// ruleShowHas reports whether `ip rule show` output has the rule that args
+// (an entry of markRuleArgs) adds: the same pref, the exact fwmark, and the
+// same lookup table or action.
+func ruleShowHas(out string, args []string) bool {
+	pref, mark, action := ruleArg(args, "pref"), ruleArg(args, "fwmark"), ""
+	for i, a := range args {
+		if a == "fwmark" && i+2 < len(args) {
+			action = args[i+2]
+		}
+	}
+	table := ruleArg(args, "lookup")
 	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, pref+":") && strings.Contains(line, want) {
+		f := strings.Fields(line)
+		if len(f) == 0 || f[0] != pref+":" || ruleArg(f, "fwmark") != mark {
+			continue
+		}
+		if action == "lookup" && ruleArg(f, "lookup") == table {
+			return true
+		}
+		if action != "lookup" && slices.Contains(f, action) {
 			return true
 		}
 	}
 	return false
+}
+
+// ruleArg returns the token after key in fields, or "" when key is absent.
+func ruleArg(fields []string, key string) string {
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] == key {
+			return fields[i+1]
+		}
+	}
+	return ""
 }
 
 // validateBridgeFwmark checks --fwmark. It is also the routing table ID, so
