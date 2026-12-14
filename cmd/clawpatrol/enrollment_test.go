@@ -1262,3 +1262,42 @@ func TestAddPeerStaleDeleteFailureKeepsDevicePeer(t *testing.T) {
 		t.Fatalf("new key allowed IPs = %v, want none", got)
 	}
 }
+
+// An internal register failure is logged with a reference ID and answered
+// with a generic 500 body.
+func TestApiEnrollmentRegisterFailsGenerically(t *testing.T) {
+	g := newEnrollmentTestGateway(t)
+	g.cfg.Store(enabledEnrollmentCfg())
+	g.policy.Store(enabledEnrollmentPolicy(t))
+	startEnrollmentTestWGServer(t, g)
+	g.k8sVerifier = fakeK8sVerifier(func(_ context.Context, _ string, claims k8sEnrollmentClaims, _ *config.CompiledK8sEnrollment) (k8sVerifiedPod, error) {
+		return k8sVerifiedPod{
+			Namespace: claims.PodNamespace, Name: claims.PodName, UID: claims.PodUID,
+			ServiceAccount: "agent-runner", Profile: "default",
+		}, nil
+	})
+	if _, err := g.db.Exec("DROP TABLE peer_api_tokens"); err != nil {
+		t.Fatalf("drop table: %v", err)
+	}
+	var buf bytes.Buffer
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) })
+
+	w := &webMux{g: g}
+	body := `{"transport":"wireguard","authorizer":"agents","wireguard_public_key":"` + keyA + `","claims":{"pod_name":"a","pod_namespace":"agents","pod_uid":"u"}}`
+	rec := doRegister(w, http.MethodPost, "tok", body)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	reply := strings.TrimSpace(rec.Body.String())
+	ref, ok := strings.CutPrefix(reply, "enrollment failed (ref ")
+	ref = strings.TrimSuffix(ref, ")")
+	if !ok || len(ref) != 8 {
+		t.Fatalf("500 body = %q, want a generic failure with a reference ID", reply)
+	}
+	if !strings.Contains(buf.String(), "ref="+ref) || !strings.Contains(buf.String(), "peer_api_tokens") {
+		t.Fatalf("log does not have the reference and the detail:\n%s", buf.String())
+	}
+}

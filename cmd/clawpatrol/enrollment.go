@@ -203,11 +203,11 @@ func (w *webMux) apiEnrollmentRegister(rw http.ResponseWriter, r *http.Request) 
 	}
 	resp, err := w.g.registerEnrolledPeer(r.Context(), cfg, authorizer, identity, req)
 	if err != nil {
-		status := http.StatusInternalServerError
 		if errors.Is(err, errEnrollmentConflict) {
-			status = http.StatusConflict
+			http.Error(rw, err.Error(), http.StatusConflict)
+		} else {
+			failEnrollment(rw, r, err)
 		}
-		http.Error(rw, err.Error(), status)
 		return
 	}
 	writeJSON(rw, resp)
@@ -223,6 +223,16 @@ func denyEnrollment(rw http.ResponseWriter, r *http.Request, err error) {
 	ref := hex.EncodeToString(b[:])
 	log.Printf("enrollment: denied ref=%s remote=%s: %v", ref, r.RemoteAddr, err)
 	http.Error(rw, "enrollment denied (ref "+ref+")", http.StatusForbidden)
+}
+
+// failEnrollment logs an internal error and answers with a generic 500. The
+// reference ID links the reply to the log line.
+func failEnrollment(rw http.ResponseWriter, r *http.Request, err error) {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	ref := hex.EncodeToString(b[:])
+	log.Printf("enrollment: failed ref=%s remote=%s: %v", ref, r.RemoteAddr, err)
+	http.Error(rw, "enrollment failed (ref "+ref+")", http.StatusInternalServerError)
 }
 
 func (w *webMux) apiEnrollmentDelete(rw http.ResponseWriter, r *http.Request) {
@@ -247,12 +257,12 @@ func (w *webMux) apiEnrollmentDelete(rw http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, sql.ErrNoRows) {
 			http.NotFound(rw, r)
 		} else {
-			http.Error(rw, err.Error(), http.StatusInternalServerError)
+			failEnrollment(rw, r, err)
 		}
 		return
 	}
 	if err := w.g.cleanupEnrolledPeerLocked(context.Background(), peerIP); err != nil {
-		http.Error(rw, err.Error(), http.StatusInternalServerError)
+		failEnrollment(rw, r, err)
 		return
 	}
 	rw.WriteHeader(http.StatusNoContent)
