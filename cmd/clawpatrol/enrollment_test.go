@@ -1301,3 +1301,36 @@ func TestApiEnrollmentRegisterFailsGenerically(t *testing.T) {
 		t.Fatalf("log does not have the reference and the detail:\n%s", buf.String())
 	}
 }
+
+// After a failed WireGuard revoke the dashboard device is still listed with
+// its peer, so the operator can retry the delete.
+func TestApiAgentDeleteKeepsDeviceWhenRevokeFails(t *testing.T) {
+	g := newEnrollmentTestGateway(t)
+	wg := startEnrollmentTestWGServer(t, g)
+	const ip = "10.55.0.10"
+	seedDurablePeer(t, g, wg, ip, keyA)
+	token, err := mintAndPersistPeerAPIToken(g.db, ip)
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	w := &webMux{g: g}
+	del := func() int {
+		rec := httptest.NewRecorder()
+		w.apiAgentDelete(rec, httptest.NewRequest(http.MethodPost, "/api/agents/delete?ip="+ip, nil))
+		return rec.Code
+	}
+	blockWGPeerWrites(t, g, "DELETE")
+
+	if code := del(); code != http.StatusInternalServerError {
+		t.Fatalf("delete with failed revoke -> %d, want 500", code)
+	}
+	assertDurablePeerIntact(t, g, wg, ip, keyA)
+
+	unblockWGPeerWrites(t, g, "DELETE")
+	if code := del(); code != http.StatusOK {
+		t.Fatalf("retried delete -> %d, want 200", code)
+	}
+	if g.onboard.HasDevice(ip) || len(allowedIPsForKey(t, wg, keyA)) != 0 || peerIPForAPIToken(g.db, token) != "" {
+		t.Fatal("retried delete left the device, the WireGuard peer, or the token")
+	}
+}
