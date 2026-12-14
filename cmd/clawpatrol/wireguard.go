@@ -396,42 +396,56 @@ func (s *WGServer) AddPeer(pubkeyHex, peerIP string) error {
 	return s.addPeerLocked(pubkeyHex, peerIP)
 }
 
-// addPeerLocked updates the WireGuard device and persists its allocation.
-// Caller holds allocateWGPeerMu.
+// addPeerLocked persists the allocation, then updates the WireGuard device.
+// A failed database write leaves the device unchanged. Caller holds
+// allocateWGPeerMu.
 func (s *WGServer) addPeerLocked(pubkeyHex, peerIP string) error {
+	var stale []string
 	if s.db != nil {
-		stale, err := peerKeysForIPExcept(s.db, peerIP, pubkeyHex)
-		if err != nil {
-			return fmt.Errorf("query existing peer for %s: %w", peerIP, err)
+		var err error
+		if stale, err = s.persistPeerLocked(pubkeyHex, peerIP); err != nil {
+			return err
 		}
-		for _, k := range stale {
-			_ = s.dev.IpcSet(fmt.Sprintf("public_key=%s\nremove=true\n", k))
-			if _, err := s.db.Exec("DELETE FROM wg_peers WHERE pubkey = ?", k); err != nil {
-				return fmt.Errorf("delete replaced peer %s: %w", k, err)
-			}
-		}
+	}
+	for _, k := range stale {
+		_ = s.dev.IpcSet(fmt.Sprintf("public_key=%s\nremove=true\n", k))
 	}
 	peerIP6 := s.peerIP6(netip.MustParseAddr(peerIP))
-	if err := s.dev.IpcSet(fmt.Sprintf(
+	return s.dev.IpcSet(fmt.Sprintf(
 		"public_key=%s\nreplace_allowed_ips=true\nallowed_ip=%s/32\nallowed_ip=%s/128\n",
 		pubkeyHex, peerIP, peerIP6.String(),
-	)); err != nil {
-		return err
-	}
-	if s.db != nil {
-		_, err := s.db.Exec(`
-			INSERT INTO wg_peers (pubkey, ip, added_ns) VALUES (?, ?, ?)
-			ON CONFLICT(pubkey) DO UPDATE SET ip = excluded.ip
-		`, pubkeyHex, peerIP, time.Now().UnixNano())
-		if err != nil {
-			_ = s.dev.IpcSet(fmt.Sprintf("public_key=%s\nremove=true\n", pubkeyHex))
-		}
-		return err
-	}
-	return nil
+	))
 }
 
-func peerKeysForIPExcept(db *sql.DB, peerIP, exceptPubkey string) ([]string, error) {
+// persistPeerLocked deletes the other keys on peerIP and upserts pubkeyHex
+// in one transaction. It returns the deleted keys.
+func (s *WGServer) persistPeerLocked(pubkeyHex, peerIP string) ([]string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stale, err := peerKeysForIPExcept(tx, peerIP, pubkeyHex)
+	if err != nil {
+		return nil, fmt.Errorf("query existing peer for %s: %w", peerIP, err)
+	}
+	for _, k := range stale {
+		if _, err := tx.Exec("DELETE FROM wg_peers WHERE pubkey = ?", k); err != nil {
+			return nil, fmt.Errorf("delete replaced peer %s: %w", k, err)
+		}
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO wg_peers (pubkey, ip, added_ns) VALUES (?, ?, ?)
+		ON CONFLICT(pubkey) DO UPDATE SET ip = excluded.ip
+	`, pubkeyHex, peerIP, time.Now().UnixNano()); err != nil {
+		return nil, err
+	}
+	return stale, tx.Commit()
+}
+
+func peerKeysForIPExcept(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, peerIP, exceptPubkey string) ([]string, error) {
 	rows, err := db.Query("SELECT pubkey FROM wg_peers WHERE ip = ? AND pubkey != ?", peerIP, exceptPubkey)
 	if err != nil {
 		return nil, err
@@ -487,8 +501,8 @@ func wgKeyHeldByDurablePeer(db *sql.DB, pubkeyHex string) (bool, error) {
 	return enrolled == 0, nil
 }
 
-// refuseDurableKeyLocked must run before addPeerLocked: its IpcSet moves the
-// key's allowed IPs on the live device before the database is written.
+// refuseDurableKeyLocked must run before addPeerLocked: its upsert moves the
+// key's row and its IpcSet moves the key's allowed IPs on the live device.
 // Caller holds allocateWGPeerMu.
 func (s *WGServer) refuseDurableKeyLocked(pubkeyHex string) error {
 	held, err := wgKeyHeldByDurablePeer(s.db, pubkeyHex)

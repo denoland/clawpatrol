@@ -1223,3 +1223,42 @@ func TestReapStaleEnrolledPeersSkipsTickWithoutStats(t *testing.T) {
 
 	assertEnrolledPeerLive(t, g, resp)
 }
+
+// A failed upsert leaves an already registered key on the live device.
+func TestAddPeerUpsertFailureKeepsDevicePeer(t *testing.T) {
+	g := newEnrollmentTestGateway(t)
+	wg := startEnrollmentTestWGServer(t, g)
+	if err := wg.AddPeer(keyA, "10.55.0.10"); err != nil {
+		t.Fatalf("add peer: %v", err)
+	}
+	blockWGPeerWrites(t, g, "UPDATE")
+
+	if err := wg.AddPeer(keyA, "10.55.0.11"); err == nil {
+		t.Fatal("AddPeer should fail when the upsert fails")
+	}
+
+	if got := allowedIPsForKey(t, wg, keyA); len(got) == 0 || got[0] != "10.55.0.10/32" {
+		t.Fatalf("device allowed IPs = %v, want 10.55.0.10/32 first", got)
+	}
+}
+
+// A failed delete of the replaced key leaves that key on the live device.
+func TestAddPeerStaleDeleteFailureKeepsDevicePeer(t *testing.T) {
+	g := newEnrollmentTestGateway(t)
+	wg := startEnrollmentTestWGServer(t, g)
+	if err := wg.AddPeer(keyA, "10.55.0.10"); err != nil {
+		t.Fatalf("add peer: %v", err)
+	}
+	blockWGPeerWrites(t, g, "DELETE")
+
+	if err := wg.AddPeer(keyB, "10.55.0.10"); err == nil {
+		t.Fatal("AddPeer should fail when the stale delete fails")
+	}
+
+	if got := allowedIPsForKey(t, wg, keyA); len(got) == 0 || got[0] != "10.55.0.10/32" {
+		t.Fatalf("replaced key allowed IPs = %v, want 10.55.0.10/32 first", got)
+	}
+	if got := allowedIPsForKey(t, wg, keyB); len(got) != 0 {
+		t.Fatalf("new key allowed IPs = %v, want none", got)
+	}
+}
