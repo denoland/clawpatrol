@@ -70,6 +70,8 @@ func newMarkedNet(mark int, hosts *bridgeHosts) (*net.Resolver, *http.Client) {
 	resolver := &net.Resolver{PreferGo: true, Dial: dialer.DialContext}
 	dialer.Resolver = resolver
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Dial the gateway directly, not a proxy from the environment.
+	transport.Proxy = nil
 	transport.DialContext = hosts.dialContext(dialer.DialContext)
 	return resolver, &http.Client{Timeout: enrollmentHTTPTimeout, Transport: transport}
 }

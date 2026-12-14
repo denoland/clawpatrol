@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -59,6 +60,19 @@ func TestBuildTunWGIpcSetsFwmark(t *testing.T) {
 
 // markControl sets SO_MARK on dialed sockets. Needs CAP_NET_ADMIN (or
 // CAP_NET_RAW on Linux 5.17+).
+// The marked client must dial the gateway directly, not a proxy from the
+// environment.
+func TestNewMarkedNetIgnoresProxyEnv(t *testing.T) {
+	_, client := newMarkedNet(defaultBridgeFwmark, newBridgeHosts(nil))
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport = %T, want *http.Transport", client.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatal("marked transport uses a proxy function, want none")
+	}
+}
+
 func TestMarkControlSetsSOMark(t *testing.T) {
 	ln, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
