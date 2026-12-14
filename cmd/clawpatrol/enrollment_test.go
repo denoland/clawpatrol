@@ -1334,3 +1334,43 @@ func TestApiAgentDeleteKeepsDeviceWhenRevokeFails(t *testing.T) {
 		t.Fatal("retried delete left the device, the WireGuard peer, or the token")
 	}
 }
+
+// A reaper tick that cannot list enrolled peers says so in the log.
+func TestReapStaleEnrolledPeersLogsListFailure(t *testing.T) {
+	g := newEnrollmentTestGateway(t)
+	g.policy.Store(enabledEnrollmentPolicy(t))
+	startEnrollmentTestWGServer(t, g)
+	g.peerStats = func() (map[string]wgDevPeerStat, error) { return map[string]wgDevPeerStat{}, nil }
+	if _, err := g.db.Exec("ALTER TABLE wg_peers RENAME TO wg_peers_gone"); err != nil {
+		t.Fatalf("rename table: %v", err)
+	}
+	buf := captureLog(t)
+
+	g.reapStaleEnrolledPeers(context.Background())
+
+	if !strings.Contains(buf.String(), "enrollment: reaper skipped tick") || !strings.Contains(buf.String(), "wg_peers") {
+		t.Fatalf("log does not report the list failure:\n%s", buf.String())
+	}
+}
+
+// The enrollment list answers a store failure with a generic 500.
+func TestApiEnrollmentListFailsGenerically(t *testing.T) {
+	g := newEnrollmentTestGateway(t)
+	if _, err := g.db.Exec("ALTER TABLE wg_peers RENAME TO wg_peers_gone"); err != nil {
+		t.Fatalf("rename table: %v", err)
+	}
+	buf := captureLog(t)
+	w := &webMux{g: g}
+	rec := httptest.NewRecorder()
+	w.apiEnrollmentList(rec, httptest.NewRequest(http.MethodGet, "/api/enrollments", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	reply := strings.TrimSpace(rec.Body.String())
+	if !strings.HasPrefix(reply, "enrollment failed (ref ") || strings.Contains(reply, "wg_peers") {
+		t.Fatalf("500 body = %q, want a generic failure with a reference ID", reply)
+	}
+	if !strings.Contains(buf.String(), "wg_peers") {
+		t.Fatalf("log does not have the detail:\n%s", buf.String())
+	}
+}

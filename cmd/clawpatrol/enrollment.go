@@ -278,7 +278,7 @@ func (w *webMux) apiEnrollmentList(rw http.ResponseWriter, r *http.Request) {
 	}
 	views, err := w.g.listEnrolledPeerViews()
 	if err != nil {
-		http.Error(rw, err.Error(), http.StatusInternalServerError)
+		failEnrollment(rw, r, err)
 		return
 	}
 	writeJSON(rw, views)
@@ -809,6 +809,7 @@ func (g *Gateway) reapStaleEnrolledPeers(_ context.Context) {
 
 	peers, err := g.listEnrolledPeers()
 	if err != nil {
+		log.Printf("enrollment: reaper skipped tick: list enrolled peers: %v", err)
 		return
 	}
 	now := time.Now()
