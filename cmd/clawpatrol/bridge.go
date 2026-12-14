@@ -205,3 +205,10 @@ func parseBridgeAuthorizer(s string) (typ, name string, err error) {
 	}
 	return typ, name, nil
 }
+
+// shellSingleQuote quotes s for a POSIX shell. The shell expands nothing in
+// single quotes. Each quote in s closes the quoted string, adds an escaped
+// quote, and opens the string again.
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func TestWriteTunFilesBuildsBundleAfterWritingFreshCA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read env handoff: %v", err)
 	}
-	if !strings.Contains(string(env), `export SSL_CERT_FILE="`+bundlePath+`"`) {
+	if !strings.Contains(string(env), `export SSL_CERT_FILE='`+bundlePath+`'`) {
 		t.Fatalf("SSL_CERT_FILE does not reference fresh combined bundle:\n%s", env)
 	}
 }
@@ -75,8 +76,29 @@ func TestWriteTunFilesDropsGatewayCAVars(t *testing.T) {
 	if strings.Contains(string(env), "/evil/") {
 		t.Fatalf("gateway CA var reached the env file:\n%s", env)
 	}
-	if !strings.Contains(string(env), `export EXAMPLE="value"`) {
+	if !strings.Contains(string(env), `export EXAMPLE='value'`) {
 		t.Fatalf("non-CA var missing from the env file:\n%s", env)
+	}
+}
+
+// The env file must give the workload the exact values when sourced by sh.
+func TestWriteTunFilesQuotesValuesForShell(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not available")
+	}
+	dir := t.TempDir()
+	opt := bridgeOptions{EnvOut: filepath.Join(dir, "env"), CAOut: filepath.Join(dir, "ca.crt")}
+	want := "a $HOME `id` $(id) 'q' \\n \t é"
+	if err := writeTunFiles(opt, []pushdownEnvVar{{Name: "EXAMPLE", Value: want}}, ""); err != nil {
+		t.Fatalf("writeTunFiles: %v", err)
+	}
+	out, err := exec.Command(sh, "-c", `. "$1" && printf %s "$EXAMPLE"`, "sh", opt.EnvOut).Output()
+	if err != nil {
+		t.Fatalf("source env file: %v", err)
+	}
+	if string(out) != want {
+		t.Fatalf("sourced value = %q, want %q", out, want)
 	}
 }
 

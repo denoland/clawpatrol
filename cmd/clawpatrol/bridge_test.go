@@ -98,3 +98,16 @@ func TestBridgeEffectiveMTU(t *testing.T) {
 		}
 	}
 }
+
+func TestShellSingleQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"":          `''`,
+		"plain":     `'plain'`,
+		"it's":      `'it'\''s'`,
+		"$X `id` é": "'$X `id` é'",
+	} {
+		if got := shellSingleQuote(in); got != want {
+			t.Errorf("shellSingleQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
+}

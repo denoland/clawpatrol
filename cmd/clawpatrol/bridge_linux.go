@@ -515,7 +515,7 @@ func writeTunFiles(opt bridgeOptions, vars []pushdownEnvVar, caPEM string) error
 		if ev.Name == "" {
 			continue
 		}
-		fmt.Fprintf(&buf, "export %s=%q\n", ev.Name, ev.Value)
+		fmt.Fprintf(&buf, "export %s=%s\n", ev.Name, shellSingleQuote(ev.Value))
 	}
 	if err := os.WriteFile(opt.EnvOut, buf.Bytes(), 0o644); err != nil {
 		return fmt.Errorf("write env: %w", err)
