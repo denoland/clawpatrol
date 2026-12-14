@@ -468,6 +468,13 @@ func (g *Gateway) registerEnrolledPeer(ctx context.Context, cfg *config.Gateway,
 	} else if held {
 		return enrollmentRegisterResponse{}, fmt.Errorf("%w: %w", errEnrollmentConflict, errWGKeyHeldByDurablePeer)
 	}
+	// Refuse a key held by a different workload before any cleanup below,
+	// so a refused request changes nothing.
+	for _, p := range existing {
+		if p.PubKeyHex == pubHex && p.SubjectKey != identity.SubjectKey && p.ReplacementKey != identity.ReplacementKey {
+			return enrollmentRegisterResponse{}, fmt.Errorf("%w: wireguard public key is already registered to another enrolled peer", errEnrollmentConflict)
+		}
+	}
 	var reuseIP string
 	for _, p := range existing {
 		switch {
@@ -487,9 +494,6 @@ func (g *Gateway) registerEnrolledPeer(ctx context.Context, cfg *config.Gateway,
 			if err := g.cleanupEnrolledPeerLocked(ctx, p.PeerIP); err != nil {
 				return enrollmentRegisterResponse{}, err
 			}
-		case p.PubKeyHex == pubHex:
-			// A different subject is holding this public key.
-			return enrollmentRegisterResponse{}, fmt.Errorf("%w: wireguard public key is already registered to another enrolled peer", errEnrollmentConflict)
 		}
 	}
 

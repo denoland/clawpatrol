@@ -1184,3 +1184,22 @@ func TestReapStaleEnrolledPeersRetriesFailedRevoke(t *testing.T) {
 		t.Fatal("device row should be forgotten after the retry")
 	}
 }
+
+// A register that returns a public key conflict changes nothing, even when
+// another existing peer matches its replacement key.
+func TestRegisterEnrolledPeerConflictKeepsReplacedInstance(t *testing.T) {
+	g := newEnrollmentTestGateway(t)
+	startEnrollmentTestWGServer(t, g)
+	old, err := registerFor(t, g, "kubernetes:agents:uid-old", "kubernetes:agents:agent-1", keyA)
+	if err != nil {
+		t.Fatalf("seed register: %v", err)
+	}
+	if _, err := registerFor(t, g, "kubernetes:agents:uid-other", "kubernetes:agents:agent-2", keyB); err != nil {
+		t.Fatalf("seed other: %v", err)
+	}
+	// Replaces agent-1, but keyB belongs to agent-2.
+	if _, err := registerFor(t, g, "kubernetes:agents:uid-new", "kubernetes:agents:agent-1", keyB); !errors.Is(err, errEnrollmentConflict) {
+		t.Fatalf("register err = %v, want conflict", err)
+	}
+	assertEnrolledPeerLive(t, g, old)
+}
