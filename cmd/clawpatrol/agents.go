@@ -1109,21 +1109,29 @@ func (w *webMux) apiAgentDelete(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "missing ip", 400)
 		return
 	}
+	// Revoke the device's peer api-token with the row. The daemon
+	// behind a deleted device keeps running and re-registers on every
+	// boot; a token that outlives the row would authenticate that call
+	// and re-create the device. Revoke the token and the WireGuard peer
+	// before the registry entries, so after a failure the device is still
+	// listed and the operator can retry.
+	if w.g.db != nil {
+		if _, err := w.g.db.Exec("DELETE FROM peer_api_tokens WHERE peer_ip = ?", ip); err != nil {
+			http.Error(rw, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	if globalWG != nil {
+		if err := globalWG.RevokePeerByIP(ip); err != nil {
+			http.Error(rw, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 	if w.g.agents != nil {
 		w.g.agents.Delete(ip)
 	}
 	if w.g.onboard != nil {
 		w.g.onboard.ForgetIP(ip)
-	}
-	// Revoke the device's peer api-token with the row. The daemon
-	// behind a deleted device keeps running and re-registers on every
-	// boot; a token that outlives the row would authenticate that call
-	// and re-create the device.
-	if w.g.db != nil {
-		_, _ = w.g.db.Exec("DELETE FROM peer_api_tokens WHERE peer_ip = ?", ip)
-	}
-	if globalWG != nil {
-		globalWG.RevokePeerByIP(ip)
 	}
 	writeJSON(rw, map[string]bool{"ok": true})
 }
