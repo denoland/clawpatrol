@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -544,14 +543,7 @@ func writeTunFiles(opt bridgeOptions, vars []pushdownEnvVar, caPEM string) error
 	// Drop gateway-sent CA vars: the local bundle must win, and the last
 	// export of a name wins in a shell.
 	vars = append(caPathPushdownVars(opt.CAOut), dropClawpatrolCAVars(vars)...)
-	var buf bytes.Buffer
-	for _, ev := range vars {
-		if ev.Name == "" {
-			continue
-		}
-		fmt.Fprintf(&buf, "export %s=%s\n", ev.Name, shellSingleQuote(ev.Value))
-	}
-	if err := os.WriteFile(opt.EnvOut, buf.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(opt.EnvOut, renderBridgeEnv(vars), 0o644); err != nil {
 		return fmt.Errorf("write env: %w", err)
 	}
 	return nil
