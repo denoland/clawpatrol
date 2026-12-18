@@ -38,8 +38,19 @@ schemes:
         Clawpatrol: all
     run:
       config: Debug
+    test:
+      targets:
+        - ClawpatrolExtensionTests
     archive:
       config: Release
+
+  ClawpatrolExtensionTests:
+    build:
+      targets:
+        ClawpatrolExtensionTests: [test]
+    test:
+      targets:
+        - ClawpatrolExtensionTests
 
 targets:
   Clawpatrol:
@@ -133,3 +144,15 @@ targets:
         outputFiles:
           - $(SRCROOT)/netstack/libwgnetstack.a
           - $(SRCROOT)/netstack/libwgnetstack.h
+
+  ClawpatrolExtensionTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: ClawpatrolExtension/FlowSetup.swift
+      - path: ClawpatrolExtensionTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.clawpatrol.app.extension.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO

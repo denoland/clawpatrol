@@ -106,6 +106,25 @@ jobs:
       - run: go test ./internal/sandbox/... ./internal/config/extplugin/... -run 'Sandbox|Dial|Nosy|Plugin|ExternalCredential'
       - run: go test ./cmd/clawpatrol/ -run 'Sandbox|Dial|Nosy|Plugin|ExternalCredential'
 
+  # Exercise the macOS extension's per-flow setup concurrency.
+  test-macos-extension:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install xcodegen
+        run: brew install xcodegen
+      - name: generate Xcode project
+        run: xcodegen --spec macos/project.yml
+      - name: test extension flow setup concurrency
+        run: |
+          xcodebuild \
+            -project macos/Clawpatrol.xcodeproj \
+            -scheme ClawpatrolExtensionTests \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
   # Exercise the macOS seatbelt backend.
   test-sandbox-macos:
     runs-on: macos-latest
