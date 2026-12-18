@@ -296,37 +296,47 @@ class TransparentProxyProvider: NETransparentProxyProvider {
               let port = Int32(endpoint.port) else {
             flow.closeReadWithError(nil); flow.closeWriteWithError(nil); return
         }
-        guard let ip = resolveIPv4(endpoint.hostname) else {
-            os_log("DNS unsupported for %{public}@; dropping", log: log, type: .error, endpoint.hostname)
-            flow.closeReadWithError(nil); flow.closeWriteWithError(nil); return
-        }
+        let hostname = endpoint.hostname
 
         flow.open(withLocalEndpoint: nil) { err in
             if let err = err {
                 flow.closeReadWithError(err); flow.closeWriteWithError(err); return
             }
-            var errBuf = [CChar](repeating: 0, count: 256)
-            let connectFn: (UnsafeMutablePointer<CChar>, Int32, Int32, UnsafeMutablePointer<CChar>?, Int32) -> Int64
-            if self.tsnetMode {
-                connectFn = { h, p, t, eb, el in ts_netstack_tcp_connect(h, p, t, eb, el) }
-            } else {
-                connectFn = { h, p, t, eb, el in wg_netstack_tcp_connect(h, p, t, eb, el) }
-            }
-            let cid = ip.withCString { hostC in
-                errBuf.withUnsafeMutableBufferPointer { ebuf in
-                    connectFn(UnsafeMutablePointer(mutating: hostC), port, 15000,
-                              ebuf.baseAddress, Int32(ebuf.count))
+            // Resolve + connect block for a full tunnel round trip. Run them
+            // off the NE flow queue; doing them inline here serialized every
+            // new flow and stalled already-open flows behind the connect chain.
+            FlowSetup.run(name: "wgflow.setup.\(hostname)") {
+                guard let ip = self.resolveIPv4(hostname) else {
+                    os_log("DNS unsupported for %{public}@; dropping", log: log, type: .error, hostname)
+                    flow.closeReadWithError(nil); flow.closeWriteWithError(nil); return
                 }
+                self.connectTCP(flow: flow, ip: ip, port: port)
             }
-            if cid < 0 {
-                let msg = String(cString: errBuf)
-                os_log("tcp_connect %{public}@:%d failed: %{public}@",
-                       log: log, type: .error, ip, port, msg)
-                flow.closeReadWithError(nil); flow.closeWriteWithError(nil)
-                return
-            }
-            self.pumpTCP(flow: flow, cid: cid)
         }
+    }
+
+    private func connectTCP(flow: NEAppProxyTCPFlow, ip: String, port: Int32) {
+        var errBuf = [CChar](repeating: 0, count: 256)
+        let connectFn: (UnsafeMutablePointer<CChar>, Int32, Int32, UnsafeMutablePointer<CChar>?, Int32) -> Int64
+        if tsnetMode {
+            connectFn = { h, p, t, eb, el in ts_netstack_tcp_connect(h, p, t, eb, el) }
+        } else {
+            connectFn = { h, p, t, eb, el in wg_netstack_tcp_connect(h, p, t, eb, el) }
+        }
+        let cid = ip.withCString { hostC in
+            errBuf.withUnsafeMutableBufferPointer { ebuf in
+                connectFn(UnsafeMutablePointer(mutating: hostC), port, 15000,
+                          ebuf.baseAddress, Int32(ebuf.count))
+            }
+        }
+        if cid < 0 {
+            let msg = String(cString: errBuf)
+            os_log("tcp_connect %{public}@:%d failed: %{public}@",
+                   log: log, type: .error, ip, port, msg)
+            flow.closeReadWithError(nil); flow.closeWriteWithError(nil)
+            return
+        }
+        self.pumpTCP(flow: flow, cid: cid)
     }
 
     // pumpTCP bridges a flow's read/write to the cgo conn-handle API.
